@@ -1128,8 +1128,6 @@ let fn_regex_spec (s pattern : string) (flags : option string) : bool =
 (** ====================================================================== **)
 (** Part 7: SPARQL 1.1 Evaluation Semantics (§18.5, §18.6)                **)
 (** ====================================================================== **)
-let solution_sequence = list solution_mapping
-
 (** 7.1 Pattern matching — triple pattern against a triple **)
 
 (* Convert a subject to an rdf_term for binding *)
@@ -1203,13 +1201,13 @@ let tp_match (tp : triple_pattern) (t : triple) (mu : solution_mapping)
 
 (* Evaluate a single triple pattern against the graph, extending a given mapping *)
 let eval_single_tp (tp : triple_pattern) (g : rdf_graph) (mu : solution_mapping)
-  : solution_sequence =
+  : list solution_mapping =
   list_filter_map (fun t -> tp_match tp t mu) g
 
 (* Evaluate a BGP: for each triple pattern, extend existing mappings.
    Empty BGP matches everything with the empty mapping.
    Per SPARQL semantics: eval(BGP) = Join of individual pattern evaluations. *)
-let rec eval_bgp (patterns : bgp) (g : rdf_graph) : solution_sequence =
+let rec eval_bgp (patterns : bgp) (g : rdf_graph) : list solution_mapping =
   match patterns with
   | [] -> [sm_empty]
   | tp :: rest ->
@@ -1220,7 +1218,7 @@ let rec eval_bgp (patterns : bgp) (g : rdf_graph) : solution_sequence =
 
 (* Join: compatible merge of solution mappings from two patterns *)
 (* Ω1 Join Ω2 = { merge(μ1, μ2) | μ1 ∈ Ω1, μ2 ∈ Ω2, compatible(μ1, μ2) } *)
-let join (omega1 omega2 : solution_sequence) : solution_sequence =
+let join (omega1 omega2 : list solution_mapping) : list solution_mapping =
   List.Tot.concatMap
     (fun mu1 -> list_filter_map
       (fun mu2 -> if sm_compatible mu1 mu2 then Some (sm_merge mu1 mu2) else None)
@@ -1235,7 +1233,7 @@ assume val eval_expr_fwd : expr -> solution_mapping -> eval_result
 assume val eval_exists_fwd : group_graph_pattern -> solution_mapping -> rdf_graph -> bool
 
 (* LeftJoin (OPTIONAL): join + unmatched from left *)
-let left_join (omega1 omega2 : solution_sequence) (filter_expr : expr) : solution_sequence =
+let left_join (omega1 omega2 : list solution_mapping) (filter_expr : expr) : list solution_mapping =
   List.Tot.concatMap
     (fun mu1 ->
       let joins = list_filter_map
@@ -1249,11 +1247,11 @@ let left_join (omega1 omega2 : solution_sequence) (filter_expr : expr) : solutio
     omega1
 
 (* Filter: retain solutions where expression evaluates to true *)
-let filter_solutions_fwd (e : expr) (omega : solution_sequence) : solution_sequence =
+let filter_solutions_fwd (e : expr) (omega : list solution_mapping) : list solution_mapping =
   List.Tot.filter (eval_expr_ebv e) omega
 
 (* Union: multiset union of solution mappings *)
-let union (omega1 omega2 : solution_sequence) : solution_sequence =
+let union (omega1 omega2 : list solution_mapping) : list solution_mapping =
   omega1 @ omega2
 
 (* Minus (§18.5) *)
@@ -1266,7 +1264,7 @@ let rec domains_disjoint (mu1 mu2 : solution_mapping) : bool =
   | (v, _) :: rest ->
     not (Some? (List.Tot.assoc v mu2)) && domains_disjoint rest mu2
 
-let minus (omega1 omega2 : solution_sequence) : solution_sequence =
+let minus (omega1 omega2 : list solution_mapping) : list solution_mapping =
   List.Tot.filter
     (fun mu1 ->
       not (List.Tot.existsb
@@ -1281,7 +1279,7 @@ let minus (omega1 omega2 : solution_sequence) : solution_sequence =
    [S1] Property paths deferred.
    Sub-SELECT deferred (requires eval_select_query). *)
 let rec eval_pattern (p : group_graph_pattern) (g : rdf_graph)
-  : Tot solution_sequence (decreases p) =
+  : Tot (list solution_mapping) (decreases p) =
   match p with
   | GP_BGP bgp -> eval_bgp bgp g
 
@@ -1651,7 +1649,7 @@ and eval_concat (es : list expr) (mu : solution_mapping)
 (* A group is a subset of solutions sharing the same GROUP BY key *)
 noeq type group = {
   g_key : list eval_result;        (* GROUP BY key values *)
-  g_solutions : solution_sequence; (* solutions in this group *)
+  g_solutions : list solution_mapping; (* solutions in this group *)
 }
 
 (* Evaluate a single group condition against a solution mapping to get a key value *)
@@ -1746,7 +1744,7 @@ let add_to_groups (key : list eval_result) (mu : solution_mapping) (groups : lis
     groups @ [{ g_key = key; g_solutions = [mu] }]
 
 (* Partition a solution sequence by GROUP BY expressions — CONCRETE implementation *)
-let group_by (conds : list group_condition) (omega : solution_sequence) : list group =
+let group_by (conds : list group_condition) (omega : list solution_mapping) : list group =
   List.Tot.fold_left
     (fun (groups : list group) (mu : solution_mapping) ->
       let key = eval_group_key conds mu in
@@ -1755,7 +1753,7 @@ let group_by (conds : list group_condition) (omega : solution_sequence) : list g
     omega
 
 (* When no GROUP BY is specified, the entire sequence is one group *)
-let implicit_group (omega : solution_sequence) : list group =
+let implicit_group (omega : list solution_mapping) : list group =
   [{ g_key = []; g_solutions = omega }]
 
 (** 10.2 Aggregate evaluation **)
@@ -1908,7 +1906,7 @@ let rec compare_on_conditions (conds : list order_condition) (mu1 mu2 : solution
     else compare_on_conditions rest mu1 mu2
 
 (* Sort a solution sequence by the given order conditions — CONCRETE implementation. *)
-let sort_solutions (conds : list order_condition) (omega : solution_sequence) : solution_sequence =
+let sort_solutions (conds : list order_condition) (omega : list solution_mapping) : list solution_mapping =
   List.Tot.sortWith (compare_on_conditions conds) omega
 
 (** 11.2 DISTINCT / REDUCED (§18.4) **)
@@ -1935,19 +1933,19 @@ let rec list_deduplicate_sm (l : list solution_mapping)
     if sm_mem x xs then list_deduplicate_sm xs
     else x :: list_deduplicate_sm xs
 
-let distinct_solutions (omega : solution_sequence) : solution_sequence =
+let distinct_solutions (omega : list solution_mapping) : list solution_mapping =
   list_deduplicate_sm omega
 
 (* REDUCED: implementation may eliminate some or all duplicates.
    We specify it as identity (keeping all) — this is conformant. *)
-let reduced_solutions (omega : solution_sequence) : solution_sequence = omega
+let reduced_solutions (omega : list solution_mapping) : list solution_mapping = omega
 
 (** 11.3 OFFSET / LIMIT (§18.4) **)
 
 (* list_drop/list_take defined in utility section above *)
 
-let slice_solutions (offset : option nat) (limit : option nat) (omega : solution_sequence)
-  : solution_sequence =
+let slice_solutions (offset : option nat) (limit : option nat) (omega : list solution_mapping)
+  : list solution_mapping =
   let after_offset = match offset with
     | None -> omega
     | Some n -> list_drop n omega in
@@ -1966,8 +1964,8 @@ let rec project (vars : list var_name) (mu : solution_mapping) : solution_mappin
     then (v, t) :: project vars rest
     else project vars rest
 
-let project_solutions (vars : list var_name) (omega : solution_sequence)
-  : solution_sequence =
+let project_solutions (vars : list var_name) (omega : list solution_mapping)
+  : list solution_mapping =
   List.Tot.map (project vars) omega
 
 (** ====================================================================== **)
@@ -1992,8 +1990,8 @@ let eval_select_item (item : select_item) (mu : solution_mapping) (g : rdf_graph
     | None -> mu  (* expression error — leave unbound *)
 
 (* Apply SELECT expression items to each solution mapping — CONCRETE *)
-let eval_select_items (items : list select_item) (omega : solution_sequence) (g : rdf_graph)
-  : solution_sequence =
+let eval_select_items (items : list select_item) (omega : list solution_mapping) (g : rdf_graph)
+  : list solution_mapping =
   List.Tot.map (fun mu -> List.Tot.fold_left (fun acc item -> eval_select_item item acc g) mu items) omega
 
 (* Extract variable names from select items — CONCRETE *)
@@ -2006,7 +2004,7 @@ let select_item_vars (items : list select_item) : list var_name =
    Applies: pattern evaluation → SELECT expressions → ORDER BY →
             projection → DISTINCT/REDUCED → OFFSET/LIMIT.
    GROUP BY, aggregation, and HAVING are skipped for now (assume val dependencies). *)
-let eval_select_query (q : query) (g : rdf_graph) : solution_sequence =
+let eval_select_query (q : query) (g : rdf_graph) : list solution_mapping =
   match q.q_form with
   | QF_Select sel ->
     (* 1. Evaluate WHERE clause *)
@@ -2574,15 +2572,15 @@ let eval_not_exists (pattern : group_graph_pattern) (mu : solution_mapping)
 open FStar.List.Tot.Properties
 
 (** 19.1 Union is associative — PROVED **)
-let lemma_union_assoc (o1 o2 o3 : solution_sequence) :
+let lemma_union_assoc (o1 o2 o3 : list solution_mapping) :
   Lemma (union (union o1 o2) o3 == union o1 (union o2 o3)) =
   append_assoc o1 o2 o3
 
 (** 19.2 Union with empty is identity — PROVED **)
-let lemma_union_nil_l (omega : solution_sequence) :
+let lemma_union_nil_l (omega : list solution_mapping) :
   Lemma (union [] omega == omega) = ()
 
-let lemma_union_nil_r (omega : solution_sequence) :
+let lemma_union_nil_r (omega : list solution_mapping) :
   Lemma (union omega [] == omega) =
   append_l_nil omega
 
@@ -2594,16 +2592,16 @@ let rec lemma_filter_append (#a:Type) (f : a -> bool) (l1 l2 : list a) :
   | hd :: tl -> lemma_filter_append f tl l2
 
 (* filter_solutions: helper for lemmas *)
-let filter_solutions (e : expr) (omega : solution_sequence) : solution_sequence =
+let filter_solutions (e : expr) (omega : list solution_mapping) : list solution_mapping =
   List.Tot.filter (eval_expr_ebv e) omega
 
-let lemma_filter_union (e : expr) (omega1 omega2 : solution_sequence) :
+let lemma_filter_union (e : expr) (omega1 omega2 : list solution_mapping) :
   Lemma (filter_solutions e (union omega1 omega2) ==
          union (filter_solutions e omega1) (filter_solutions e omega2)) =
   lemma_filter_append (eval_expr_ebv e) omega1 omega2
 
 (** 19.4 OFFSET 0 is identity — PROVED **)
-let lemma_offset_zero (omega : solution_sequence) :
+let lemma_offset_zero (omega : list solution_mapping) :
   Lemma (slice_solutions (Some 0) None omega == omega) = ()
 
 (** 19.5 list_drop 0 is identity — PROVED **)
@@ -2665,32 +2663,32 @@ let rec lemma_filter_true (#a:Type) (l : list a) :
   | _ :: tl -> lemma_filter_true tl
 
 (** 19.16 Join with empty on left — PROVED **)
-let lemma_join_empty_l (omega2 : solution_sequence) :
-  Lemma (join [] omega2 = []) = ()
+let lemma_join_empty_l (omega2 : list solution_mapping) :
+  Lemma (join [] omega2 == []) = ()
 
 (** 19.17 Join with empty on right — PROVED **)
 let rec lemma_concatMap_nil (#a #b:Type) (f : a -> list b) (l : list a) :
-  Lemma (requires (forall x. f x = []))
-        (ensures (List.Tot.concatMap f l = [])) =
+  Lemma (requires (forall x. f x == []))
+        (ensures (List.Tot.concatMap f l == [])) =
   match l with
   | [] -> ()
   | _ :: tl -> lemma_concatMap_nil f tl
 
-let lemma_join_empty_r (omega1 : solution_sequence) :
-  Lemma (join omega1 [] = []) =
-  lemma_concatMap_nil
-    (fun mu1 -> list_filter_map
-      (fun mu2 -> if sm_compatible mu1 mu2 then Some (sm_merge mu1 mu2) else None)
-      [])
-    omega1
+let rec lemma_join_empty_r (omega1 : list solution_mapping) :
+  Lemma (join omega1 [] == []) =
+  match omega1 with
+  | [] -> ()
+  | _ :: tl -> lemma_join_empty_r tl
 
 (** 19.18 Minus with empty right operand is identity — PROVED **)
-let lemma_minus_empty_r (omega : solution_sequence) :
-  Lemma (minus omega [] = omega) =
-  lemma_filter_true omega
+let rec lemma_minus_empty_r (omega : list solution_mapping) :
+  Lemma (minus omega [] == omega) =
+  match omega with
+  | [] -> ()
+  | _ :: tl -> lemma_minus_empty_r tl
 
 (** 19.19 Union length (commutativity as multisets) — PROVED **)
-let lemma_union_length (o1 o2 : solution_sequence) :
+let lemma_union_length (o1 o2 : list solution_mapping) :
   Lemma (List.Tot.length (union o1 o2) = List.Tot.length o1 + List.Tot.length o2) =
   append_length o1 o2
 
@@ -2703,7 +2701,7 @@ let rec lemma_concatMap_all_nil (#a #b:Type) (f : a -> Tot (list b)) (l : list a
   | _ :: tl -> lemma_concatMap_all_nil f tl
 
 let rec lemma_bgp_empty_graph (tp : triple_pattern) (rest : bgp) :
-  Lemma (eval_bgp (tp :: rest) [] = []) =
+  Lemma (ensures (eval_bgp (tp :: rest) [] == [])) (decreases rest) =
   match rest with
   | [] ->
     ()
@@ -2758,3 +2756,5 @@ let rec lemma_bgp_empty_graph (tp : triple_pattern) (rest : bgp) :
 (** ====================================================================== **)
 (** End of SPARQL 1.1 Formal Specification                                 **)
 (** ====================================================================== **)
+
+#pop-options

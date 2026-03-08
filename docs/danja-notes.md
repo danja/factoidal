@@ -92,3 +92,23 @@ echo "==> WASM build smoke"
 
 echo "smoke pass"
 ```
+
+## SPARQL F* Fixes (2026-03-08)
+
+Context:
+- F* verification was failing in `formal/fstar/SPARQL11.Algebra.fst` with a subtyping/equality-type issue around line 1131.
+
+Changes made:
+- Removed invalid alias declaration:
+  - `let solution_sequence = list solution_mapping`
+- Replaced `solution_sequence` usages with explicit `list solution_mapping` type annotations.
+- Fixed one malformed type annotation:
+  - `Tot list solution_mapping` -> `Tot (list solution_mapping)`
+- Updated lemma equalities on solution lists from `=` to `==` where non-`eqtype` values are involved.
+- Reworked two lemma proofs (`join_empty_r`, `minus_empty_r`) into direct recursive forms that discharge cleanly.
+- Fixed `lemma_bgp_empty_graph` signature to use valid lemma syntax with explicit `ensures` and `decreases`.
+- Added trailing `#pop-options` to balance top-level `#push-options`.
+
+Verification result:
+- `fstar.exe SPARQL11.Algebra.fst` now succeeds with all VCs discharged.
+- `make verify` in `formal/fstar` now succeeds for the module set.
